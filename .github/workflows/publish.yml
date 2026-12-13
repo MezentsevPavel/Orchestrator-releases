@@ -1,0 +1,64 @@
+name: Publish Windows update
+on:
+  push:
+    branches: ['packages/v*']
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-windows
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'MezentsevPavel/Orchestrator-releases' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Validate incoming package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^packages/(v[0-9]+\.[0-9]+\.[0-9]+)-([0-9a-f]{64})$ ]]
+          tag=${BASH_REMATCH[1]}
+          digest=${BASH_REMATCH[2]}
+          file=Orchestrator-win-x64.zip
+          repo="repos/$GITHUB_REPOSITORY"
+          main=$(gh api "$repo/commits/main" --jq .sha)
+          gh api "$repo/commits/$GITHUB_SHA" | jq -e --arg parent "$main" --arg file "$file" '
+            (.parents|length)==1 and .parents[0].sha==$parent and
+            (.files|length)==1 and .files[0].filename==$file and .files[0].status=="added"'
+          gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/$file?ref=$GITHUB_SHA" > "$file"
+          echo "$digest  $file" | sha256sum --check
+          unzip -tq "$file"
+          [[ $(unzip -Z1 "$file" | grep -cx 'Orchestrator.exe') == 1 ]]
+          {
+            echo "TAG=$tag"
+            echo "DIGEST=sha256:$digest"
+            echo "TARGET=$main"
+            echo "PACKAGE=$file"
+          } >> "$GITHUB_ENV"
+      - name: Verify draft before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          [[ $(printf '%s\n' "$TAG" "$latest" | sort -V | tail -1) == "$TAG" ]]
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            printf 'Скачайте **%s** и распакуйте архив. Запустите **Orchestrator.exe**.\n\nВ установленной версии откройте «Настройки → Обновление». Вход в GitHub не требуется.\n\nКонтрольная сумма — `%s`.\n' "$PACKAGE" "$DIGEST" > notes.md
+            gh release create "$TAG" "$PACKAGE" --draft --target "$TARGET" --title "Оркестратор ИИ $TAG для Windows x64" --notes-file notes.md
+          fi
+          rid=$(gh api "repos/$GH_REPO/releases?per_page=100" | jq -er --arg tag "$TAG" '.[] | select(.tag_name==$tag) | .id')
+          gh api "repos/$GH_REPO/releases/$rid" | jq -e --arg name "$PACKAGE" --arg digest "$DIGEST" '
+            (.assets|length)==1 and .assets[0].name==$name and .assets[0].digest==$digest'
+          if [[ $(gh release view "$TAG" --json isDraft --jq .isDraft) == true ]]; then
+            gh release edit "$TAG" --draft=false --latest
+          fi
+          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq .html_url
+          # The tag points at main. The temporary branch holds only the transport copy of the ZIP.
+          gh api --method DELETE "repos/$GH_REPO/git/refs/heads/$GITHUB_REF_NAME"
+
