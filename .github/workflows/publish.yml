@@ -16,6 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Validate incoming package
         env:
           GH_TOKEN: ${{ github.token }}
@@ -30,7 +33,7 @@ jobs:
           gh api "$repo/commits/$GITHUB_SHA" | jq -e --arg parent "$main" --arg file "$file" '
             (.parents|length)==1 and .parents[0].sha==$parent and
             (.files|length)==1 and .files[0].filename==$file and .files[0].status=="added"'
-          gh api -H 'Accept: application/vnd.github.raw+json' "$repo/contents/$file?ref=$GITHUB_SHA" > "$file"
+          test -f "$file" && test ! -L "$file"
           echo "$digest  $file" | sha256sum --check
           unzip -tq "$file"
           [[ $(unzip -Z1 "$file" | grep -cx 'Orchestrator.exe') == 1 ]]
